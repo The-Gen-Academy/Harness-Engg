@@ -46,7 +46,11 @@ function updateQuantity() {
   state.quantity = Number.isFinite(enteredQuantity)
     ? Math.min(10, Math.max(1, Math.trunc(enteredQuantity)))
     : 1;
-  state.totalCents = PRICE_CENTS * state.quantity;
+  const subtotal = PRICE_CENTS * state.quantity;
+  const freeSeats = Math.floor(state.quantity / 3);
+  state.totalCents = state.activeCoupon
+    ? Math.round(subtotal * (1 - DISCOUNT_RATE))
+    : subtotal - freeSeats * PRICE_CENTS;
   render();
 }
 
@@ -57,7 +61,7 @@ function applyCoupon() {
   }
 
   state.activeCoupon = COUPON_CODE;
-  state.totalCents = Math.round(state.totalCents * (1 - DISCOUNT_RATE));
+  state.totalCents = Math.round(PRICE_CENTS * state.quantity * (1 - DISCOUNT_RATE));
   showMessage("BUILD20 applied: 20% off.", "success");
   render();
 }

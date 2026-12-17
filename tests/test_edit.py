@@ -79,7 +79,7 @@ def test_replace_text_names_literal_newline_escapes(tmp_path: Path) -> None:
     policy = WritePolicy.harnessed(workspace)
     escaped = (
         "state.activeCoupon = COUPON_CODE;\\n"
-        "  state.totalCents = Math.round(state.totalCents * (1 - DISCOUNT_RATE));"
+        "  state.totalCents = Math.round(PRICE_CENTS * state.quantity * (1 - DISCOUNT_RATE));"
     )
 
     result = replace_text(policy, "app.js", escaped, "// replaced")
