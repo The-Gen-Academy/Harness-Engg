@@ -11,11 +11,15 @@ def test_starter_reproduces_coupon_bug(tmp_path: Path) -> None:
     workspace = tmp_path / "checkout"
     shutil.copytree(STARTER_ROOT, workspace)
 
-    combined, changes = run_browser_flows(workspace, ["combined_offers", "seat_changes"])
-    assert not combined.passed and not changes.passed
-    assert "3 seats: $200.00 → apply: $240.00" in combined.observed
-    assert "remove: $300.00" in combined.observed
-    assert "6 seats: $480.00" in changes.observed
+    results = run_browser_flows(workspace, ["single_coupon", "reported_bug", "quantity_coupon"])
+
+    assert results[0].passed is True
+    assert results[0].observed == "$80.00"
+    assert results[1].passed is False
+    assert results[1].observed == "$64.00"
+    assert results[2].passed is False
+    assert "change quantity to 2 with coupon active: $200.00" in results[2].observed
+    assert "reset checkout: $100.00 (quantity 1," in results[2].observed
 
 
 def _write_derived_state_candidate(workspace: Path) -> None:
@@ -25,34 +29,35 @@ def _write_derived_state_candidate(workspace: Path) -> None:
     source = source.replace("  totalCents: PRICE_CENTS,\n", "")
     source = source.replace(
         "  const discount = Math.max(0, subtotal - state.totalCents);",
-        "  const paid = subtotal - Math.floor(state.quantity / 3) * PRICE_CENTS;\n"
         "  const totalCents = state.activeCoupon === COUPON_CODE\n"
-        "    ? Math.round(paid * (1 - DISCOUNT_RATE))\n"
-        "    : paid;\n"
+        "    ? Math.round(subtotal * (1 - DISCOUNT_RATE))\n"
+        "    : subtotal;\n"
         "  const discount = subtotal - totalCents;",
     )
     source = source.replace("formatMoney(state.totalCents)", "formatMoney(totalCents)")
-    start = source.index("  const subtotal", source.index("function updateQuantity"))
-    end = source.index("  render();", start)
-    source = source[:start] + source[end:]
     source = "\n".join(
         line for line in source.splitlines() if "state.totalCents =" not in line
     ) + "\n"
     app_path.write_text(source, encoding="utf-8")
 
 
-def test_one_free_seat_fix_fails_larger_groups(tmp_path: Path) -> None:
+def test_guard_only_fix_passes_repeated_coupon_but_fails_quantity(tmp_path: Path) -> None:
     workspace = tmp_path / "checkout"
     shutil.copytree(STARTER_ROOT, workspace)
-    _write_derived_state_candidate(workspace)
     app_path = workspace / "app.js"
-    app_path.write_text(app_path.read_text().replace(
-        "Math.floor(state.quantity / 3)", "Number(state.quantity >= 3)"
-    ))
-    combined, changes = run_browser_flows(workspace, ["combined_offers", "seat_changes"])
-    assert combined.passed
-    assert not changes.passed
-    assert "6 seats: $400.00" in changes.observed
+    source = app_path.read_text(encoding="utf-8").replace(
+        "  state.activeCoupon = COUPON_CODE;",
+        "  if (state.activeCoupon === COUPON_CODE) { return; }\n"
+        "  state.activeCoupon = COUPON_CODE;",
+    )
+    app_path.write_text(source, encoding="utf-8")
+
+    repeated, quantity = run_browser_flows(workspace, ["reported_bug", "quantity_coupon"])
+
+    assert repeated.passed is True
+    assert quantity.passed is False
+    assert "change quantity to 2 with coupon active: $200.00" in quantity.observed
+    assert "apply coupon again at quantity 2: $200.00" in quantity.observed
 
 
 def test_derived_state_candidate_passes_all_acceptance_flows(tmp_path: Path) -> None:

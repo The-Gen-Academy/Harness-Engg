@@ -81,15 +81,8 @@ After every attempt, the harness evaluates the workspace independently. It runs
 pytest and browser acceptance flows, protects existing tests, confirms that the
 new regression test fails on the buggy starter, checks the state architecture,
 and enforces the changed-file budget. Only the completion gate can commit the
-candidate. If pytest alone fails and there is one new regression file, the
-harness runs the original suite separately. If that passes, the checkout stays
-in place for one revision. The executor allows only `rewrite_file` on the new
-test. The agent receives the failing assertion, current test and verified UI
-observations. On initial submission and test repair, the harness recognizes a reset or coupon removal followed by a quantity change
-whose asserted total requires an active coupon. It verifies the cleared coupon
-and explicitly applies it before that change. This step preserves the original
-assertions and is recorded in the run log. All checks run again. Other failures use a clean checkpoint for
-the next attempt. If approval never arrives, the initial workspace is restored.
+candidate; a rejected candidate is saved as evidence, rolled back, and—within
+the revision and time budgets—fed back into a fresh attempt.
 
 ```mermaid
 flowchart TD
@@ -115,10 +108,7 @@ flowchart TD
     G --> D
     Q --> D
     D -->|"approved"| COMMIT["Commit candidate"]
-    D -->|"only new test failed and revision available"| T["Keep checkout and restrict writes to new test"]
-    T --> R["Fresh agent session with rewrite_file"]
-    R --> W
-    D -->|"other failure or no revision left"| RB["Save evidence and roll back"]
+    D -->|"rejected"| RB["Save evidence and roll back"]
     C -.->|"restore source"| RB
     RB -->|"feedback; budget permitting"| AL
 ```

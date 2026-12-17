@@ -18,7 +18,6 @@ class Evaluation:
     approved: bool
     failures: list[str]
     passed: list[str]
-    repair_test: str | None = None
 
     def feedback(self) -> str:
         if self.approved:
@@ -139,16 +138,4 @@ def evaluate_workspace(workspace: Path, recorder: EventRecorder) -> Evaluation:
         failures.append(f"Diff exceeds three-file budget: {', '.join(changes)}")
         recorder.emit("guardrail", failures[-1], status="failure")
 
-    # Preserve the candidate only when the new test is the sole failing gate.
-    # A clean run of the original suite distinguishes a regression in existing
-    # behavior from a mistake in the new test, even if pytest truncated its log.
-    repair_test = None
-    if len(new_tests) == 1 and not visible["ok"] and len(failures) == 1:
-        originals = [
-            f"tests/{path.name}" for path in sorted(starter_tests.glob("test_*.py"))
-        ]
-        if originals and run_visible_tests(workspace, originals)["ok"]:
-            repair_test = new_tests[0].relative_to(workspace).as_posix()
-    return Evaluation(
-        approved=not failures, failures=failures, passed=passed, repair_test=repair_test
-    )
+    return Evaluation(approved=not failures, failures=failures, passed=passed)

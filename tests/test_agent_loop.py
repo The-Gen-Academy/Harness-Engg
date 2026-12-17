@@ -131,38 +131,3 @@ def test_agent_loop_can_force_the_first_tool(tmp_path) -> None:
 
     assert model.tool_choices[0] == {"type": "function", "name": "list_files"}
     assert model.tool_choices[1] == "auto"
-
-
-def test_agent_cli_budget_and_run_status(tmp_path, monkeypatch) -> None:
-    import json
-
-    from typer.testing import CliRunner
-
-    from harness_demo import cli, events
-
-    monkeypatch.chdir(tmp_path)
-    workspace = tmp_path / "checkout"
-    workspace.mkdir()
-    monkeypatch.setattr(events, "RUNS_ROOT", tmp_path / "runs")
-    monkeypatch.setattr(events, "WORKSPACE_ROOT", workspace)
-    monkeypatch.setattr(events, "STARTER_ROOT", workspace)
-    monkeypatch.setattr(cli, "ensure_workspace", lambda: workspace)
-    monkeypatch.setattr(cli, "_require_api_key", lambda: None)
-    runner = CliRunner()
-    assert runner.invoke(cli.app, ["agent", "--max-calls", "0"]).exit_code == 2
-    for args, limit in [([], 16), (["--max-calls", "32"], 32)]:
-        model = AlwaysToolModel()
-        monkeypatch.setattr(cli, "OpenAIResponsesModel", lambda: model)
-        result = runner.invoke(cli.app, ["agent", *args])
-        assert result.exit_code == 1, result.output
-        assert model.calls == limit
-        report = max((tmp_path / "runs").glob("*/summary.json"))
-        summary = json.loads(report.read_text())
-        assert summary["status"] == "budget-exhausted"
-        assert summary["tool_calls"] == summary["model_turns"] == summary["max_calls"] == limit
-
-    monkeypatch.setattr(cli, "OpenAIResponsesModel", FakeModel)
-    result = runner.invoke(cli.app, ["agent", "--max-calls", "2"])
-    assert result.exit_code == 0, result.output
-    report = max((tmp_path / "runs").glob("*/summary.json"))
-    assert json.loads(report.read_text())["status"] == "completed"

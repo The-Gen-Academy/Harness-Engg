@@ -11,7 +11,7 @@ from harness_demo.server import temporary_server
 
 VISUAL_BROWSER_ENV = "HARNESS_DEMO_VISUAL_BROWSER"
 FLOW_TIMEOUT_MS = 5_000
-ACCEPTANCE_FLOWS = ("combined_offers", "seat_changes", "reported_bug", "remove_coupon", "quantity_coupon")
+ACCEPTANCE_FLOWS = ("reported_bug", "remove_coupon", "quantity_coupon")
 
 QUANTITY_COUPON_EXPECTATIONS = (
     ("apply coupon at quantity 1", "$80.00 (quantity 1, subtotal $100.00, discount −$20.00)"),
@@ -128,66 +128,7 @@ def _quantity_coupon(page: Page) -> FlowResult:
     )
 
 
-# Explicit dollar amounts keep the browser oracle independent of the pricing code.
-OFFER_STEPS = {
-    "combined_offers": (
-        (3, 200), ("apply", 160), ("apply", 160), ("remove", 200),
-        ("apply", 160), ("invalid", 160), ("reset", 100),
-    ),
-    "seat_changes": (
-        (2, 200), ("apply", 160), (6, 320), (5, 320), (4, 240),
-        (9, 480), (10, 560), (8, 480), (7, 400), (3, 160), (1, 80),
-        (6, 320), ("remove", 400), (9, 600), (2, 200),
-    ),
-}
-
-
-def _offers(page: Page | None, name: str) -> FlowResult:
-    expected, observed = [], []
-    seats = 1
-    active = False
-    for action, dollars in OFFER_STEPS[name]:
-        if isinstance(action, int):
-            seats = action
-            if page:
-                page.locator("#quantity").fill(str(seats))
-                page.locator("#quantity").blur()
-        elif action == "apply":
-            active = True
-            if page:
-                _apply_coupon(page)
-        elif action == "invalid":
-            if page:
-                page.locator("#coupon").fill("NOPE")
-                page.locator("#apply-coupon").click()
-        else:
-            active = False
-            if action == "reset":
-                seats = 1
-            if page:
-                page.locator("#reset-demo" if action == "reset" else "#remove-coupon").click()
-        label = "1 seat" if action == 1 else f"{action} seats" if isinstance(action, int) else action
-        expected.append((label, f"${dollars}.00"))
-        if page:
-            value = _total(page)
-            checks = {
-                "seats": (page.locator("#quantity").input_value(), str(seats)),
-                "subtotal": (page.inner_text("#subtotal"), f"${100 * seats:,}.00"),
-                "savings": (page.inner_text("#discount"), f"−${100 * seats - dollars}.00"),
-                "remove visible": (page.is_visible("#remove-coupon"), active),
-            }
-            if action == "reset":
-                checks["coupon"] = (page.input_value("#coupon"), "")
-            for field, (actual, target) in checks.items():
-                if actual != target:
-                    value += f" ({field} {actual!r}, need {target!r})"
-            observed.append((label, value))
-    return FlowResult(name, expected == observed, _sequence_summary(expected),
-                      _sequence_summary(observed))
-
-
 FLOWS: dict[str, Callable[[Page], FlowResult]] = {
-    **{name: lambda page, key=name: _offers(page, key) for name in OFFER_STEPS},
     "initial_total": _initial,
     "single_coupon": _single_coupon,
     "reported_bug": _reported_bug,
@@ -196,7 +137,6 @@ FLOWS: dict[str, Callable[[Page], FlowResult]] = {
 }
 
 FLOW_EXPECTATIONS: dict[str, tuple[str, str]] = {
-    **{name: (name, _offers(None, name).expected) for name in OFFER_STEPS},
     "initial_total": ("initial_total", "$100.00"),
     "single_coupon": ("single_coupon", "$80.00"),
     "reported_bug": ("repeated_coupon", "$80.00"),

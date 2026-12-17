@@ -40,28 +40,10 @@ Be concise and accurately distinguish between recommendations, actions, and veri
 Do not claim that you performed an action or check unless the environment confirms it. Do not
 reveal private chain-of-thought; communicate through actions, outcomes, and a concise summary."""
 
-TEST_REPAIR_INSTRUCTIONS = BASE_INSTRUCTIONS + """
-
-Only the new Playwright regression test is editable. Use rewrite_file to repair that
-file and return a short summary immediately. The harness will rerun the entire suite,
-browser flows and starter comparison. Keep real UI actions and intermediate assertions.
-Never skip, mock, delete coverage or change the app. Trace the active coupon after
-each action. Follow this order in one continuous checkout_page session:
-1. Set quantity to 3 and blur. Subtotal $300.00, total $200.00.
-2. Fill BUILD20 and apply twice. Assert $160.00 after each click.
-3. Remove coupon. The third seat remains free, so total is $200.00.
-4. Refill BUILD20 and apply. Assert $160.00. An invalid code leaves it active.
-5. With BUILD20 active, change quantity to 6 and blur. Assert $320.00.
-6. Remove coupon at six seats. Assert $400.00. Reset LAST and assert $100.00.
-Reset clears the coupon. Never expect the discounted price after reset without
-explicitly refilling BUILD20 and clicking apply. Use the existing selectors.
-"""
-
 HARNESS_RUN_TIMEOUT_SECONDS = 90
 HARNESS_ATTEMPT_TOOL_CALLS = 8
 HARNESS_ATTEMPT_MODEL_TURNS = 8
 HARNESS_MAX_REVISIONS = 1
-DEFAULT_AGENT_CALLS = HARNESS_ATTEMPT_TOOL_CALLS * (HARNESS_MAX_REVISIONS + 1)
 
 
 def _preloaded_context(files: list[tuple[str, str]]) -> str:
@@ -227,7 +209,7 @@ def llm() -> None:
     _show_run_dir(run_dir)
 
 
-def _run_agent_stage(*, harnessed: bool, agent_calls: int = DEFAULT_AGENT_CALLS) -> None:
+def _run_agent_stage(*, harnessed: bool) -> None:
     _require_api_key()
     workspace = ensure_workspace()
     stage = "harness" if harnessed else "agent"
@@ -254,22 +236,18 @@ def _run_agent_stage(*, harnessed: bool, agent_calls: int = DEFAULT_AGENT_CALLS)
 
     try:
         if not harnessed:
-            tools = ToolExecutor(policy, recorder, max_calls=agent_calls)
-            recorder.emit(
-                "model",
-                f"Using {model.model} with {len(tools.schemas)} tools and {agent_calls} calls",
+            tools = ToolExecutor(
+                policy,
+                recorder,
+                max_calls=HARNESS_ATTEMPT_TOOL_CALLS * (HARNESS_MAX_REVISIONS + 1),
             )
-            instructions += (
-                f"\nYou have up to {agent_calls} tool calls. Inspect the existing implementation "
-                "and tests before editing. If tests fail repeatedly, revisit the source "
-                "instead of repeatedly changing the test."
-            )
+            recorder.emit("model", f"Using {model.model} with {len(tools.schemas)} tools")
             loop = AgentLoop(
                 model,
                 tools,
                 recorder,
                 instructions=instructions,
-                max_model_turns=agent_calls,
+                max_model_turns=HARNESS_ATTEMPT_MODEL_TURNS * (HARNESS_MAX_REVISIONS + 1),
             )
             session = AgentSession()
             session = loop.run(task, session)
@@ -278,17 +256,14 @@ def _run_agent_stage(*, harnessed: bool, agent_calls: int = DEFAULT_AGENT_CALLS)
             )
             run_dir = recorder.finalize(
                 {
-                    "status": "budget-exhausted" if session.budget_exhausted else "completed",
+                    "status": "completed",
                     "model": model.model,
-                    "max_calls": agent_calls,
                     "tool_calls": tools.call_count,
                     "model_turns": session.model_turns,
                     "completion_authority": "agent",
                 }
             )
             _show_run_dir(run_dir)
-            if session.budget_exhausted:
-                raise typer.Exit(1)
             return
 
         max_revisions = HARNESS_MAX_REVISIONS
@@ -298,9 +273,8 @@ def _run_agent_stage(*, harnessed: bool, agent_calls: int = DEFAULT_AGENT_CALLS)
         total_model_turns = 0
         session = AgentSession()
         rejected_patch = ""
-        repair_test = None
 
-        reproductions = run_browser_flows(workspace, ["combined_offers", "seat_changes"])
+        reproductions = run_browser_flows(workspace, ["reported_bug", "quantity_coupon"])
         reproduction_details = []
         for result in reproductions:
             detail = f"{result.name}: expected {result.expected}, observed {result.observed}"
@@ -332,9 +306,8 @@ def _run_agent_stage(*, harnessed: bool, agent_calls: int = DEFAULT_AGENT_CALLS)
                     policy,
                     recorder,
                     max_calls=HARNESS_ATTEMPT_TOOL_CALLS,
-                    required_reads={repair_test} if repair_test else required_reads,
+                    required_reads=required_reads,
                     allowed_tools=HARNESS_TOOL_NAMES,
-                    repair_test=repair_test,
                 )
                 recorder.emit(
                     "model",
@@ -351,16 +324,7 @@ def _run_agent_stage(*, harnessed: bool, agent_calls: int = DEFAULT_AGENT_CALLS)
                         f"{', '.join(path for path, _ in preloaded)}",
                         status="success",
                     )
-                if repair_test:
-                    assert evaluation is not None
-                    message = (
-                        f"{task}\n\nThe checkout now passes every browser flow and original test. "
-                        f"The only remaining task is repairing {repair_test}.\n"
-                        + "\n".join(evaluation.failures)
-                        + "\nVerified browser observations:\n"
-                        + "\n".join(evaluation.passed)
-                    )
-                elif revision == 0:
+                if revision == 0:
                     message = f"{task}\n\n{reproduction_context}"
                 else:
                     assert evaluation is not None
@@ -382,14 +346,14 @@ def _run_agent_stage(*, harnessed: bool, agent_calls: int = DEFAULT_AGENT_CALLS)
                     model,
                     tools,
                     recorder,
-                    instructions=TEST_REPAIR_INSTRUCTIONS if repair_test else instructions,
+                    instructions=instructions,
                     max_model_turns=HARNESS_ATTEMPT_MODEL_TURNS,
                 )
                 session = loop.run(
                     message,
                     AgentSession(),
                     deadline=deadline,
-                    required_first_tool="rewrite_file" if repair_test else "submit_candidate",
+                    required_first_tool="submit_candidate",
                 )
                 total_tool_calls += tools.call_count
                 total_model_turns += session.model_turns
@@ -429,15 +393,6 @@ def _run_agent_stage(*, harnessed: bool, agent_calls: int = DEFAULT_AGENT_CALLS)
                     _show_run_dir(run_dir)
                     return
 
-                repair_test = evaluation.repair_test
-                if repair_test and revision < max_revisions:
-                    recorder.emit(
-                        "harness",
-                        f"Keeping verified checkout. Revision restricted to {repair_test}",
-                        data={"repair_test": repair_test},
-                    )
-                    continue
-
                 checkpoint.restore()
                 recorder.emit(
                     "harness",
@@ -472,13 +427,9 @@ def _run_agent_stage(*, harnessed: bool, agent_calls: int = DEFAULT_AGENT_CALLS)
 
 
 @app.command()
-def agent(
-    max_calls: Annotated[
-        int, typer.Option("--max-calls", min=1, help="Limit both tool calls and model turns.")
-    ] = DEFAULT_AGENT_CALLS,
-) -> None:
+def agent() -> None:
     """Stage 2: run a basic tool-using coding agent."""
-    _run_agent_stage(harnessed=False, agent_calls=max_calls)
+    _run_agent_stage(harnessed=False)
 
 
 @app.command("harness")
