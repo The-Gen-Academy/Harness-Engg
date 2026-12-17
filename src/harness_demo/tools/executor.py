@@ -10,6 +10,7 @@ from harness_demo.browser import FLOWS, run_browser_flows
 from harness_demo.diffing import unified_workspace_diff
 from harness_demo.events import EventRecorder
 from harness_demo.harness.policy import PolicyViolation, WritePolicy
+from harness_demo.harness.regression import restore_coupon_setup
 from harness_demo.paths import STARTER_ROOT
 from harness_demo.tools.edit import create_file, replace_text, rewrite_file, submit_candidate
 from harness_demo.tools.filesystem import list_files, read_file, search_code
@@ -166,7 +167,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "name": "check_checkout",
         "description": (
-            "Exercise one or more checkout flows in a single browser session. reported_bug "
+            "Exercise one or more checkout flows in a single browser session. combined_offers checks stacking and removal; "
+            "seat_changes checks group thresholds with BUILD20. reported_bug "
             "checks repeated coupon application; quantity_coupon checks changing quantity with "
             "an active coupon, repeated application, removal, reapplication, and reset."
         ),
@@ -211,6 +213,7 @@ class ToolExecutor:
         max_calls: int,
         required_reads: set[str] | None = None,
         allowed_tools: set[str] | None = None,
+        repair_test: str | None = None,
     ) -> None:
         self.policy = policy
         self.recorder = recorder
@@ -220,7 +223,8 @@ class ToolExecutor:
         self.read_paths: set[str] = set()
         self.read_digests: dict[str, str] = {}
         self.failed_calls: dict[str, int] = {}
-        self.allowed_tools = allowed_tools or GENERIC_TOOL_NAMES
+        self.repair_test = repair_test
+        self.allowed_tools = {"rewrite_file"} if repair_test else allowed_tools or GENERIC_TOOL_NAMES
 
     def begin_attempt(self) -> None:
         """Keep reads that still match the file on disk; drop the rest.
@@ -355,6 +359,10 @@ class ToolExecutor:
         return escalated
 
     def _dispatch(self, name: str, arguments: dict[str, Any]) -> dict[str, object]:
+        if self.repair_test and (
+            name != "rewrite_file" or arguments.get("path") != self.repair_test
+        ):
+            raise PolicyViolation(f"Only rewrite_file on {self.repair_test} is allowed")
         if name == "list_files":
             return list_files(self.policy, arguments["path"])
         if name == "read_file":
@@ -370,17 +378,24 @@ class ToolExecutor:
                 arguments["old_text"],
                 arguments["new_text"],
             )
-        if name == "rewrite_file":
+        if name == "rewrite_file" and not self.repair_test:
             return rewrite_file(self.policy, arguments["path"], arguments["content"])
         if name == "create_file":
             return create_file(self.policy, arguments["path"], arguments["content"])
-        if name == "submit_candidate":
-            return submit_candidate(
-                self.policy,
-                arguments["app_js"],
-                arguments["test_path"],
-                arguments["test_content"],
-            )
+        if name in {"submit_candidate", "rewrite_file"}:
+            original = arguments["test_content" if name == "submit_candidate" else "content"]
+            content = restore_coupon_setup(original) if self.policy.strict else original
+            if name == "submit_candidate":
+                result = submit_candidate(
+                    self.policy, arguments["app_js"], arguments["test_path"], content
+                )
+            else:
+                result = rewrite_file(self.policy, arguments["path"], content)
+            if result.get("ok") and content != original:
+                detail = "Added coupon setup before discounted quantity change"
+                result["setup_added"] = detail
+                self.recorder.emit("harness", detail, status="success")
+            return result
         if name == "run_tests":
             return run_visible_tests(self.policy.workspace)
         if name == "check_checkout":

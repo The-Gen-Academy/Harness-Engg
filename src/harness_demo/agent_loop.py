@@ -26,6 +26,7 @@ class AgentSession:
     history: list[Any] = field(default_factory=list)
     final_text: str = ""
     model_turns: int = 0
+    budget_exhausted: bool = False
 
 
 class AgentLoop:
@@ -53,6 +54,7 @@ class AgentLoop:
         required_first_tool: str | None = None,
     ) -> AgentSession:
         session = session or AgentSession()
+        session.budget_exhausted = False
         session.history.append({"role": "user", "content": user_message})
         turns_this_attempt = 0
 
@@ -60,11 +62,13 @@ class AgentLoop:
             if deadline is not None and time.monotonic() >= deadline:
                 message = "Harness time budget exhausted before the next model turn"
                 self.recorder.emit("guardrail", message, status="failure")
+                session.budget_exhausted = True
                 session.final_text = message
                 return session
             if self.tools.call_count >= self.tools.max_calls:
                 message = f"Tool budget exhausted for this attempt ({self.tools.max_calls} calls)"
                 self.recorder.emit("guardrail", message, status="failure")
+                session.budget_exhausted = True
                 session.final_text = message
                 return session
             tool_choice: str | dict[str, str] = "auto"
@@ -106,5 +110,6 @@ class AgentLoop:
         else:
             message = f"Model turn budget exhausted for this attempt ({self.max_model_turns} turns)"
         self.recorder.emit("guardrail", message, status="failure")
+        session.budget_exhausted = True
         session.final_text = message
         return session
